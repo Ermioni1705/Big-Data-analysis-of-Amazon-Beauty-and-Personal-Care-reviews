@@ -1,0 +1,19 @@
+{
+  "spark_master": "local[2]",
+  "shuffle_partitions": 8,
+  "driver_memory": "2g",
+  "pilot_reviews": 20000,
+  "pilot_meta_scan": 200000,
+  "shard_bytes": 67108864,
+  "minimum_category_reviews": 100,
+  "minimum_product_month_reviews": 20,
+  "minimum_history_months": 3,
+  "anomaly_z": 3.0,
+  "aspects": {
+    "texture": "\\b(texture|greasy|sticky|absorb|absorbs|lightweight)\\b",
+    "scent": "\\b(scent|smell|fragrance|odor)\\b",
+    "packaging": "\\b(packaging|package|bottle|pump|leak|leaking|broken)\\b"
+  },
+  "source_reviews": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/review_categories/Beauty_and_Personal_Care.jsonl.gz",
+"source_meta": "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_2023/raw/meta_categories/meta_Beauty_and_Personal_Care.jsonl.gz"
+}
