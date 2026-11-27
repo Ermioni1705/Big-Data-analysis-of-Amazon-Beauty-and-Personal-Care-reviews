@@ -1,6 +1,6 @@
-# Beauty Reviews Big Data
+# Курсовая работа
 
-Режимы pilot, full и demo хранят данные раздельно. Исследовательские результаты Amazon не включены.
+Режимы pilot, full и demo хранят данные раздельно. 
 
 ## Установка на Windows через Docker
 
