@@ -2,13 +2,20 @@
 
 Правила проверки:
 - оценка 3 исключается; признаки — только заголовок и текст (rating и агрегаты не передаются);
+- отзывы без заголовка и без текста исключаются;
 - разбиение по времени: обучение — ранние месяцы (~70%), валидация (~15%), тест — самые поздние (~15%);
 - тексты, совпадающие с текстами обучения, удаляются из валидации и теста (то же для теста относительно валидации);
 - порог выбирается на валидации по macro-F1, на тесте не подбирается ничего;
 - положительный класс = низкая оценка; PR-AUC считается для низких оценок;
+- мажоритарный класс определяется по обучающей выборке;
 - обучение ограничено max_training_rows строк (проектный лимит, по умолчанию 200 000);
+  валидация и тест ограничены тем же числом строк;
 - меньше 5 месяцев или нет обоих классов в какой-либо части — статус skipped.
+
+Память: границы периодов и объёмы считаются по узким столбцам (month, rating) без текстов;
+тексты читаются только для отобранных строк каждой части, и в кеш попадают лишь они.
 """
+from pyspark import StorageLevel
 from pyspark.ml import Pipeline
 from pyspark.ml.classification import LogisticRegression
 from pyspark.ml.evaluation import BinaryClassificationEvaluator
@@ -16,19 +23,25 @@ from pyspark.ml.feature import CountVectorizer, IDF, NGram, RegexTokenizer, Vect
 from pyspark.ml.functions import vector_to_array
 from pyspark.sql import functions as F
 
-from .analyze import save
+from .analyze import save, table
 
 SEED = 42
 MIN_MONTHS = 5
+# Порог ищется на сетке с шагом 1/SCALE. Оценка переводится в целое floor(score*SCALE) и при выборе
+# порога, и при его применении, поэтому порог, найденный на валидации, применяется к тем же значениям.
+SCALE = 1000
 # Базовый метод без обучения: число «негативных» слов-маркеров в тексте.
 NEGATIVE_CUES = (r"\b(not|no|never|disappoint\w*|return\w*|refund\w*|waste\w*|broke\w*|broken|"
                  r"terrible|horrible|awful|worst|cheap|useless|leak\w*|rash|burn\w*|fake)\b")
+DISK = StorageLevel.MEMORY_AND_DISK
 
 
-def _split_months(data):
+def _bin(col="score"):
+    return F.floor(F.col(col) * SCALE).cast("long")
+
+
+def _split_months(counts):
     """Границы по месяцам: обучение ≈ первые 70% отзывов, валидация ≈ следующие 15%, тест — остальное."""
-    counts = [(r["month"], r["n"]) for r in data.groupBy("month").agg(F.count(F.lit(1)).alias("n"))
-              .orderBy("month").collect()]
     total = sum(n for _, n in counts)
     acc, train_end, valid_end = 0, None, None
     for i, (m, n) in enumerate(counts):
@@ -58,18 +71,26 @@ def _features(variant):
 
 
 def _best_threshold(scored):
-    """Перебор порогов по валидации (score округлён до 0.01) с максимизацией macro-F1."""
-    rows = (scored.groupBy(F.round("score", 2).alias("s"), "label").count().collect())
+    """Порог с максимальным macro-F1 на валидации. Возвращает порог как число k/SCALE.
+
+    Оценки группируются по целому floor(score*SCALE); для каждого кандидата k прогноз «низкая»
+    означает floor(score*SCALE) >= k — ровно то же правило, что применяется в _evaluate.
+    При равенстве macro-F1 берётся меньший порог.
+    """
+    rows = scored.groupBy(_bin().alias("k"), "label").count().collect()
     pos = sum(r["count"] for r in rows if r["label"] == 1)
     neg = sum(r["count"] for r in rows if r["label"] == 0)
-    best = (None, -1.0)
-    for t in sorted({r["s"] for r in rows}):
-        tp = sum(r["count"] for r in rows if r["label"] == 1 and r["s"] >= t)
-        fp = sum(r["count"] for r in rows if r["label"] == 0 and r["s"] >= t)
+    by_k = {}
+    for r in rows:
+        by_k.setdefault(r["k"], [0, 0])[0 if r["label"] == 1 else 1] += r["count"]
+    best_k, best_m, tp, fp = None, -1.0, 0, 0
+    for k in sorted(by_k, reverse=True):  # накопительно: всё, что >= k, считается «низкой»
+        tp += by_k[k][0]
+        fp += by_k[k][1]
         m = _metrics(tp, fp, pos - tp, neg - fp)["macro_f1"]
-        if m > best[1]:
-            best = (t, m)
-    return best[0]
+        if m >= best_m:
+            best_k, best_m = k, m
+    return best_k / SCALE
 
 
 def _metrics(tp, fp, fn, tn):
@@ -86,7 +107,8 @@ def _metrics(tp, fp, fn, tn):
 
 
 def _evaluate(scored, threshold):
-    pred = scored.withColumn("pred", (F.col("score") >= threshold).cast("double"))
+    k = round(threshold * SCALE)
+    pred = scored.withColumn("pred", (_bin() >= F.lit(k)).cast("double"))
     c = pred.groupBy("label", "pred").count().collect()
     get = lambda l, p: next((r["count"] for r in c if r["label"] == l and r["pred"] == p), 0)
     m = _metrics(get(1, 1), get(0, 1), get(1, 0), get(0, 0))
@@ -99,107 +121,93 @@ def _evaluate(scored, threshold):
 
 
 def _skip(spark, result, summary, reason):
+    """Пропуск: одна строка со статусом в метриках и пустые (но с правильной схемой) остальные витрины."""
     summary.update(status="skipped", reason=reason)
-    save(spark.createDataFrame([{"model": "none", "split": "none", "status": "skipped", "reason": reason}]),
-         result, "classification_metrics", summary)
+    save(table(spark, [{"model": "none", "split": "none", "status": "skipped", "reason": reason}],
+               "classification_metrics"), result, "classification_metrics", summary)
+    for name in ("confusion", "classification_errors_by_category", "classification_top_terms"):
+        save(table(spark, [], name), result, name, summary)
     print("classification skipped:", reason)
     return summary
 
 
 def run(df, result, c, max_training_rows):
     spark = df.sparkSession
-    summary = {
-        "status": "ok",
-        "positive_class": "low (1-2 stars)",
-        "max_training_rows": max_training_rows
-    }
+    summary = {"status": "ok", "positive_class": "low (1-2 stars)", "max_training_rows": max_training_rows}
+    has_text = (F.length(F.trim("title")) > 0) | (F.length(F.trim("text")) > 0)
+    labelled = df.where((F.col("rating") != 3) & has_text)
 
-    data = (
-        df.where(F.col("rating") != 3)
-        .where(
-            (F.length(F.trim("title")) > 0) |
-            (F.length(F.trim("text")) > 0)
-        )
-        .select(
-            "review_key", "month", "subcategory",
-            (F.col("rating") <= 2).cast("double").alias("label"),
-            F.concat_ws(". ", "title", "text").alias("doc")
-        )
-        .withColumn("doc_hash", F.sha2(F.lower(F.trim("doc")), 256))
-        .where(F.length(F.trim("doc")) > 0)
-    )
+    # Объёмы по месяцам: узкий агрегат, тексты здесь только проверяются на пустоту.
+    counts = [(r["month"], r["n"]) for r in labelled.groupBy("month").agg(F.count(F.lit(1)).alias("n"))
+              .orderBy("month").collect()]
+    if len(counts) < MIN_MONTHS:
+        return _skip(spark, result, summary, f"всего {len(counts)} месяцев, нужно не меньше {MIN_MONTHS}")
 
-    months = data.select("month").distinct().count()
-
-    if months < MIN_MONTHS:
-        return _skip(
-            spark, result, summary,
-            f"всего {months} месяцев, нужно не меньше {MIN_MONTHS}"
-        )
-
-    train_end, valid_end, all_months = _split_months(data)
-    train = data.where(F.col("month") <= train_end)
-    valid = data.where((F.col("month") > train_end) & (F.col("month") <= valid_end))
-    test = data.where(F.col("month") > valid_end)
+    train_end, valid_end, all_months = _split_months(counts)
+    i_train, i_valid = all_months.index(train_end), all_months.index(valid_end)
     summary["periods"] = {"train": [str(all_months[0]), str(train_end)],
-                          "validation": [str(all_months[all_months.index(train_end) + 1]), str(valid_end)],
-                          "test": [str(all_months[all_months.index(valid_end) + 1]), str(all_months[-1])]}
+                          "validation": [str(all_months[i_train + 1]), str(valid_end)],
+                          "test": [str(all_months[i_valid + 1]), str(all_months[-1])]}
+    rows_in = {"train": sum(n for m, n in counts[:i_train + 1]),
+               "validation": sum(n for m, n in counts[i_train + 1:i_valid + 1]),
+               "test": sum(n for m, n in counts[i_valid + 1:])}
+    summary["rows_before_cap"] = rows_in
 
-    # Ограничение объёма обучения (и, для скорости, валидации и теста тем же лимитом).
-    def cap(part, name):
-        n = part.count()
-        summary.setdefault("rows_before_cap", {})[name] = n
+    def part(name, cond):
+        """Ограничение объёма до построения текстов: в кеш попадают только отобранные строки."""
+        p = labelled.where(cond)
+        n = rows_in[name]
         if n > max_training_rows:
-            part = part.sample(fraction=min(1.0, max_training_rows / n * 1.05), seed=SEED).limit(max_training_rows)
-        return part
+            p = p.sample(fraction=min(1.0, max_training_rows / n * 1.05), seed=SEED).limit(max_training_rows)
+        return (p.select("month", "subcategory",
+                         (F.col("rating") <= 2).cast("double").alias("label"),
+                         F.concat_ws(". ", "title", "text").alias("doc"))
+                .withColumn("doc_hash", F.sha2(F.lower(F.trim("doc")), 256)))
 
-    train = cap(train, "train").cache()
+    train = part("train", F.col("month") <= train_end).persist(DISK)
     seen = train.select("doc_hash").distinct()
-    valid_all = cap(valid, "validation")
-    valid = valid_all.join(seen, "doc_hash", "left_anti").cache()
+    valid_all = part("validation", (F.col("month") > train_end) & (F.col("month") <= valid_end)).persist(DISK)
+    valid = valid_all.join(seen, "doc_hash", "left_anti").persist(DISK)
     seen_tv = seen.union(valid.select("doc_hash")).distinct()
-    test_all = cap(test, "test")
-    test = test_all.join(seen_tv, "doc_hash", "left_anti").cache()
+    test_all = part("test", F.col("month") > valid_end).persist(DISK)
+    test = test_all.join(seen_tv, "doc_hash", "left_anti").persist(DISK)
+    cached = [train, valid_all, valid, test_all, test]
+
+    def release():
+        for d in cached:
+            d.unpersist()
 
     sizes = {}
-    for name, part, before in (("train", train, None), ("validation", valid, valid_all), ("test", test, test_all)):
-        r = part.agg(F.count(F.lit(1)).alias("n"), F.sum("label").alias("low")).first()
+    for name, p, before in (("train", train, None), ("validation", valid, valid_all), ("test", test, test_all)):
+        r = p.agg(F.count(F.lit(1)).alias("n"), F.sum("label").alias("low")).first()
         sizes[name] = {"rows": r["n"], "low": int(r["low"] or 0)}
         if before is not None:
             sizes[name]["removed_duplicates_of_earlier_parts"] = before.count() - r["n"]
         if not r["n"] or not r["low"] or r["low"] == r["n"]:
+            release()
             return _skip(spark, result, summary, f"в части {name} нет обоих классов")
     summary["sizes"] = sizes
+    valid_all.unpersist()
+    test_all.unpersist()
 
     # Балансировка классов весами (низких оценок обычно меньше).
     n, p = sizes["train"]["rows"], sizes["train"]["low"]
     w = F.when(F.col("label") == 1, n / (2.0 * p)).otherwise(n / (2.0 * (n - p)))
     train_w = train.withColumn("weight", w)
 
-    metrics, confusion, chosen = [], [], None
-
+    metrics, confusion, chosen, scored_tests = [], [], None, []
     # 1) Мажоритарный класс определяется по обучающей выборке.
     majority_class = 1.0 if p > n - p else 0.0
-
-    for split, part in (("validation", valid), ("test", test)):
-        m, _ = _evaluate(
-            part.withColumn("score", F.lit(majority_class)),
-            0.5
-        )
-
-        metrics.append({
-            "model": "majority",
-            "split": split,
-            "threshold": None,
-            **m
-        })
+    for split, d in (("validation", valid), ("test", test)):
+        m, _ = _evaluate(d.withColumn("score", F.lit(majority_class)), 0.5)
+        metrics.append({"model": "majority", "split": split, "threshold": None, **m})
 
     # 2) Словарь негативных слов: score = число маркеров; порог по валидации.
-    cue = lambda part: part.withColumn("score", F.size(
+    cue = lambda d: d.withColumn("score", F.size(
         F.regexp_extract_all(F.lower("doc"), F.lit(NEGATIVE_CUES), 0)).cast("double"))
     t = _best_threshold(cue(valid))
-    for split, part in (("validation", valid), ("test", test)):
-        m, _ = _evaluate(cue(part), t)
+    for split, d in (("validation", valid), ("test", test)):
+        m, _ = _evaluate(cue(d), t)
         metrics.append({"model": "keyword_baseline", "split": split, "threshold": t, **m})
 
     # 3–4) TF-IDF + логистическая регрессия: слова и слова+биграммы.
@@ -209,24 +217,26 @@ def run(df, result, c, max_training_rows):
                                 maxIter=50, regParam=0.01, elasticNetParam=0.0)
         model = Pipeline(stages=_features(variant) + [lr]).fit(train_w)
         models[name] = model
-        score = lambda part: model.transform(part).withColumn("score", vector_to_array("probability")[1])
-        sv = score(valid).cache()
+        score = lambda d: (model.transform(d).withColumn("score", vector_to_array("probability")[1])
+                           .select("subcategory", "label", "score"))
+        sv = score(valid).persist(DISK)
         t = _best_threshold(sv)
         mv, _ = _evaluate(sv, t)
-        st = score(test).cache()
+        sv.unpersist()
+        st = score(test).persist(DISK)
+        scored_tests.append(st)
         mt, pred = _evaluate(st, t)
         metrics += [{"model": name, "split": "validation", "threshold": t, **mv},
                     {"model": name, "split": "test", "threshold": t, **mt}]
         if chosen is None or mv["macro_f1"] > chosen[1]:
             chosen = (name, mv["macro_f1"], pred)
-        sv.unpersist()
 
     # Модель выбирается по валидации; тест только измеряется.
     name, _, pred = chosen
     for r in metrics:
         r["selected"] = r["model"] == name
         r["status"] = "ok"
-    save(spark.createDataFrame(metrics), result, "classification_metrics", summary)
+    save(table(spark, metrics, "classification_metrics"), result, "classification_metrics", summary)
 
     for r in metrics:
         if r["split"] == "test":
@@ -234,14 +244,14 @@ def run(df, result, c, max_training_rows):
                                            ("low", "high", "fn"), ("high", "high", "tn")):
                 confusion.append({"model": r["model"], "actual": actual, "predicted": predicted,
                                   "count": r[key], "selected": r["selected"]})
-    save(spark.createDataFrame(confusion), result, "confusion", summary)
+    save(table(spark, confusion, "confusion"), result, "confusion", summary)
 
     min_group = int(c.get("minimum_error_group_reviews", 50))
     errors = (pred.groupBy("subcategory").agg(
         F.count(F.lit(1)).alias("test_reviews"), F.sum("label").cast("long").alias("low_reviews"),
-        F.sum((F.col("pred") != F.col("label")).cast("int")).alias("errors"),
-        F.sum(((F.col("label") == 1) & (F.col("pred") == 0)).cast("int")).alias("false_negatives"),
-        F.sum(((F.col("label") == 0) & (F.col("pred") == 1)).cast("int")).alias("false_positives"))
+        F.sum((F.col("pred") != F.col("label")).cast("long")).alias("errors"),
+        F.sum(((F.col("label") == 1) & (F.col("pred") == 0)).cast("long")).alias("false_negatives"),
+        F.sum(((F.col("label") == 0) & (F.col("pred") == 1)).cast("long")).alias("false_positives"))
         .select("*", F.round(F.col("errors") / F.col("test_reviews"), 4).alias("error_rate"),
                 F.round(F.try_divide(F.col("false_negatives"), F.col("low_reviews")), 4).alias("miss_rate_low"),
                 (F.col("test_reviews") >= min_group).alias("enough_reviews"),
@@ -256,13 +266,14 @@ def run(df, result, c, max_training_rows):
     order = sorted(range(len(vocab)), key=lambda i: coef[i])
     terms = ([{"term": vocab[i], "weight": round(float(coef[i]), 4), "direction": "high"} for i in order[:25]] +
              [{"term": vocab[i], "weight": round(float(coef[i]), 4), "direction": "low"} for i in order[::-1][:25]])
-    save(spark.createDataFrame(terms), result, "classification_top_terms", summary)
+    save(table(spark, terms, "classification_top_terms"), result, "classification_top_terms", summary)
 
-    for part in (train, valid, test):
-        part.unpersist()
+    for d in scored_tests:
+        d.unpersist()
+    release()
     best_test = next(r for r in metrics if r["model"] == name and r["split"] == "test")
     summary.update(selected_model=name, test_macro_f1=best_test["macro_f1"], test_pr_auc=best_test["pr_auc"],
-                   threshold=best_test["threshold"],
+                   threshold=best_test["threshold"], threshold_step=1 / SCALE,
                    note="Звёзды — слабая метка; метрики относятся к более позднему тестовому периоду.")
     print(f"classification: выбрана {name}, test macro-F1={best_test['macro_f1']}, PR-AUC={best_test['pr_auc']}")
     return summary

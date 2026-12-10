@@ -3,7 +3,7 @@
 Команда `python main.py demo` создаёт в data/demo/raw файлы reviews.jsonl и meta.jsonl
 той же структуры, что у Amazon Reviews 2023, а затем запускает prepare и analyze.
 Данные искусственные: выводы по ним делать нельзя, они нужны только для проверки кода.
-В набор специально добавлены дубли, неверные оценки, пустые даты, битая строка,
+В набор специально добавлены дубли, неверные оценки, пустые даты, битая строка, пустые user_id,
 отзывы без карточки товара и один товар с резким ростом низких оценок.
 """
 import json
@@ -126,6 +126,8 @@ def generate(reviews=40000, products=400, users=6000):
                              "helpful_vote": 0, "verified_purchase": True})
     dirty = [dict(rows[0], rating=0.0), dict(rows[1], rating=None), dict(rows[2], timestamp=None),
              dict(rows[3], parent_asin=None)]
+    for i, r in enumerate(rnd.sample(rows, 60)):  # пустой user_id не должен склеиваться в одного «пользователя»
+        r["user_id"] = "" if i % 2 else None
     duplicates = [dict(r) for r in rnd.sample(rows, 300)]
     rows += dirty + duplicates
     rnd.shuffle(rows)

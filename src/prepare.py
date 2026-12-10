@@ -91,6 +91,7 @@ def input_counters(flagged):
         n(ok_json & F.col("bad_time")).alias("missing_timestamp"),
         n(ok_json & F.col("no_product_key")).alias("missing_parent_asin"),
         n(~_invalid() & F.col("no_text")).alias("valid_without_text"),
+        n(~_invalid() & _blank("user_id")).alias("valid_without_user_id"),
         n(~_invalid()).alias("valid_rows"),
     ).first().asDict()
 
@@ -104,7 +105,9 @@ def clean_reviews(flagged):
                 key.alias("review_key"),
                 # Псевдоним пользователя нужен для статистики поведения (задача 1).
                 # Исходный user_id в Parquet не попадает; наружу публикуются только агрегаты.
-                F.sha2(F.concat(F.lit("beauty-user:"), _str("user_id")), 256).alias("user_key"),
+                # Пустой user_id не превращается в общий ключ: иначе все такие отзывы стали бы «одним пользователем».
+                F.when(_blank("user_id"), F.lit(None).cast("string"))
+                 .otherwise(F.sha2(F.concat(F.lit("beauty-user:"), F.trim("user_id")), 256)).alias("user_key"),
                 F.trim("parent_asin").alias("parent_asin"),
                 "asin",
                 F.col("rating").cast("int").alias("rating"),
@@ -145,6 +148,9 @@ def run(spark, mode):
     data, result = paths(mode)
     raw, processed = data / "raw", data / "processed"
     result.mkdir(parents=True, exist_ok=True)
+    if mode == "full":  # 8 shuffle-разделов на ~13 ГБ дают разделы по гигабайту; AQE сольёт лишние
+        current = int(spark.conf.get("spark.sql.shuffle.partitions"))
+        spark.conf.set("spark.sql.shuffle.partitions", str(max(current, 200)))
     with measured(mode, "prepare") as log:
         flagged = flag_reviews(read_json(spark, source(raw, "reviews"), REVIEW_SCHEMA))
         products = normalize_products(read_json(spark, source(raw, "meta"), META_SCHEMA))
@@ -167,6 +173,7 @@ def run(spark, mode):
             F.sum((F.col("subcategory") == UNKNOWN).cast("int")).alias("reviews_unknown_subcategory"),
             F.countDistinct("parent_asin").alias("reviewed_products"),
             F.countDistinct("user_key").alias("distinct_users"),
+            F.sum(F.col("user_key").isNull().cast("int")).alias("reviews_without_user"),
             F.min("review_date").alias("first_date"),
             F.max("review_date").alias("last_date"),
             F.countDistinct("month").alias("months"),
@@ -183,7 +190,8 @@ def run(spark, mode):
         quality["rules"] = {
             "valid": "корректный JSON, rating из {1..5}, timestamp > 0, непустой parent_asin",
             "dedup": "SHA-256 от user_id, parent_asin, asin, timestamp, rating, title, text",
-            "user": "user_id заменён на SHA-256 псевдоним user_key; исходный идентификатор не сохраняется",
+            "user": ("user_id заменён на SHA-256 псевдоним user_key; исходный идентификатор не сохраняется; "
+                     "при пустом user_id user_key = null"),
             "products": "одна карточка на parent_asin: максимум rating_number, затем длина пути категорий",
             "subcategory": "второй уровень categories; без пути или без карточки — Unknown",
         }

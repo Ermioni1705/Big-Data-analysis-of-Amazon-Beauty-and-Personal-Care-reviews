@@ -22,7 +22,7 @@ docker compose run --rm app --mode full benchmark --repeats 3
 | Чтение | явная схема, PERMISSIVE: битые строки JSON считаются, а не роняют задачу |
 | Валидность | rating из {1..5}, timestamp > 0, непустой parent_asin |
 | Дедупликация | SHA-256 от user_id, parent_asin, asin, timestamp, rating, title, text |
-| Обезличивание | `user_id` → `user_key` = SHA-256 с префиксом; исходный id не сохраняется |
+| Обезличивание | `user_id` → `user_key` = SHA-256 с префиксом; исходный id не сохраняется; пустой `user_id` → `user_key = null` (такие отзывы не считаются одним пользователем и не входят в статистику пользователей) |
 | Карточки | одна строка на parent_asin: максимум rating_number, затем самый длинный путь категорий |
 | Подкатегория | второй уровень `categories`; без пути или без карточки — `Unknown` |
 | Соединение | left join: отзывы без карточки сохраняются (`has_product = false`) |
@@ -59,7 +59,13 @@ main_category, subcategory, category_path, product_title, store, has_product.
 | benchmark_summary | замеры | режим Spark | master, cores, repeats, rows, median_seconds, min_seconds, max_seconds, median_rows_per_second, speedup_vs_local1, efficiency, median_startup_seconds |
 | benchmark_runs | замеры | один прогон | master, cores, repeat, rows, seconds, rows_per_second, startup_seconds, stages, cpu_count |
 
-Если классификация пропущена, `classification_metrics` содержит одну строку `status = skipped` и `reason`.
+Если классификация пропущена, `classification_metrics` содержит одну строку `status = skipped` и `reason`,
+а `confusion`, `classification_errors_by_category` и `classification_top_terms` существуют, но пусты.
+
+Перед запуском каждой задачи её прежние витрины и файлы ручной проверки удаляются, поэтому после
+повторного запуска или пропуска не остаётся устаревших результатов. Витрины, собранные из Python,
+создаются с явными схемами: пустой результат даёт пустую витрину, а не ошибку.
+В `analysis_summary.json` у каждой задачи есть `status`: ok, skipped или failed (с текстом ошибки).
 
 Сводки: `results/<mode>/analysis_summary.json` (параметры, периоды, размеры частей, правила),
 `results/<mode>/benchmark.json`.
@@ -81,6 +87,20 @@ main_category, subcategory, category_path, product_title, store, has_product.
 5. **Классификация.** Разбиение по месяцам ≈ 70/15/15, тест — самый поздний период; совпадающие тексты удаляются
    из более поздних частей. Модели: мажоритарный класс, словарь негативных слов, TF-IDF(слова)+LR,
    TF-IDF(слова+биграммы)+LR, веса классов. Порог и выбор модели — по macro-F1 на валидации.
+   Порог ищется с шагом 0,001: оценка переводится в целое floor(score·1000) одинаково при выборе
+   и при применении порога, поэтому метрика на валидации совпадает с найденным максимумом.
+   Мажоритарный класс определяется по обучающей выборке; отзывы без заголовка и текста исключаются.
+
+## Память и полный массив
+
+- В кеш `analyze` попадает только узкая проекция без текстов (user_key, parent_asin, rating, month,
+  review_date, subcategory, verified_purchase) с уровнем MEMORY_AND_DISK.
+- Тексты читаются из Parquet по требованию: задача 3 — один проход «подкатегория × оценка» для всех
+  агрегатов и ограниченная подвыборка (~200 тыс.) для ручной проверки; задача 4 — один проход
+  с broadcast-соединением для примеров; задача 5 — объёмы периодов по узким столбцам, тексты только
+  у отобранных (не более max_training_rows) строк каждой части.
+- В режиме full число shuffle-разделов поднимается до 200 (AQE объединяет лишние), чтобы разделы
+  дедупликации и агрегатов не занимали по гигабайту.
 
 Необязательные параметры (если нет в `settings.json`, берутся значения по умолчанию):
 `minimum_user_reviews` = 10, `minimum_anomaly_low_reviews` = 3, `minimum_error_group_reviews` = 50.
