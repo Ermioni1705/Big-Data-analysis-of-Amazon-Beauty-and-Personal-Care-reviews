@@ -108,16 +108,34 @@ def _skip(spark, result, summary, reason):
 
 def run(df, result, c, max_training_rows):
     spark = df.sparkSession
-    summary = {"status": "ok", "positive_class": "low (1-2 stars)", "max_training_rows": max_training_rows}
-    data = (df.where(F.col("rating") != 3)
-            .select("review_key", "month", "subcategory",
-                    (F.col("rating") <= 2).cast("double").alias("label"),
-                    F.concat_ws(". ", "title", "text").alias("doc"))
-            .withColumn("doc_hash", F.sha2(F.lower(F.trim("doc")), 256))
-            .where(F.length(F.trim("doc")) > 0))
+    summary = {
+        "status": "ok",
+        "positive_class": "low (1-2 stars)",
+        "max_training_rows": max_training_rows
+    }
+
+    data = (
+        df.where(F.col("rating") != 3)
+        .where(
+            (F.length(F.trim("title")) > 0) |
+            (F.length(F.trim("text")) > 0)
+        )
+        .select(
+            "review_key", "month", "subcategory",
+            (F.col("rating") <= 2).cast("double").alias("label"),
+            F.concat_ws(". ", "title", "text").alias("doc")
+        )
+        .withColumn("doc_hash", F.sha2(F.lower(F.trim("doc")), 256))
+        .where(F.length(F.trim("doc")) > 0)
+    )
+
     months = data.select("month").distinct().count()
+
     if months < MIN_MONTHS:
-        return _skip(spark, result, summary, f"всего {months} месяцев, нужно не меньше {MIN_MONTHS}")
+        return _skip(
+            spark, result, summary,
+            f"всего {months} месяцев, нужно не меньше {MIN_MONTHS}"
+        )
 
     train_end, valid_end, all_months = _split_months(data)
     train = data.where(F.col("month") <= train_end)
@@ -159,10 +177,22 @@ def run(df, result, c, max_training_rows):
     train_w = train.withColumn("weight", w)
 
     metrics, confusion, chosen = [], [], None
-    # 1) Мажоритарный класс: всегда «высокая оценка».
+
+    # 1) Мажоритарный класс определяется по обучающей выборке.
+    majority_class = 1.0 if p > n - p else 0.0
+
     for split, part in (("validation", valid), ("test", test)):
-        m, _ = _evaluate(part.withColumn("score", F.lit(0.0)), 0.5)
-        metrics.append({"model": "majority", "split": split, "threshold": None, **m})
+        m, _ = _evaluate(
+            part.withColumn("score", F.lit(majority_class)),
+            0.5
+        )
+
+        metrics.append({
+            "model": "majority",
+            "split": split,
+            "threshold": None,
+            **m
+        })
 
     # 2) Словарь негативных слов: score = число маркеров; порог по валидации.
     cue = lambda part: part.withColumn("score", F.size(
