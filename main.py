@@ -9,6 +9,7 @@ def main():
     commands=parser.add_subparsers(dest="command",required=True)
     commands.add_parser("doctor")
     p=commands.add_parser("download");p.add_argument("--limit",type=int)
+    p=commands.add_parser("verify");p.add_argument("--deep",action="store_true")
     commands.add_parser("prepare")
     p=commands.add_parser("analyze");p.add_argument("--tasks",default="1,2,3,4,5");p.add_argument("--max-training-rows",type=int,default=200000)
     p=commands.add_parser("publish");p.add_argument("--dry-run",action="store_true")
@@ -30,6 +31,9 @@ def main():
     elif a.command=="download":
         from src.ingest import run
         run(a.mode,a.limit)
+    elif a.command=="verify":
+        from src.verify import run
+        run(a.mode,a.deep)
     elif a.command=="demo":
         from src.demo import run
         run()

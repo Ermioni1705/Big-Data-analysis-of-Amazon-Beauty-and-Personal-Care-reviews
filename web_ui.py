@@ -5,11 +5,12 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from collections import deque
 ROOT=Path(__file__).resolve().parent
 LOCK=threading.Lock(); LOG=deque(maxlen=250); STATE={'running':False,'exit':None,'progress':{},'mode':'full','command':''}
-COMMANDS={'download','prepare','analyze','publish','dashboard','report','doctor','benchmark'}
+COMMANDS={'download','prepare','analyze','publish','dashboard','report','doctor','benchmark','verify','verify-deep'}
 
 def worker(mode, command, limit):
     try:
         args=['docker','compose','run','--rm','-T','app','--mode',mode,command]
+        if command=='verify-deep': args[-1:]=['verify','--deep']
         if command=='download' and mode=='pilot': args+=['--limit',str(limit)]
         p=subprocess.Popen(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
         for line in p.stdout:
@@ -35,9 +36,19 @@ def files(mode):
             except OSError: pass
     return out
 
+def verification(mode):
+    try:
+        path=ROOT/'results'/mode/'verification.json'
+        report=json.loads(path.read_text(encoding='utf-8'))
+        manifest=ROOT/'data'/mode/'data_manifest.json'
+        import hashlib
+        report['manifest_changed']=not manifest.is_file() or hashlib.sha256(manifest.read_bytes()).hexdigest()!=report.get('manifest_sha256')
+        return report
+    except (OSError, ValueError): return None
+
 HTML=r'''<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Отзывы и аналитика ухода</title>
+<title>Отзывы и аналитика</title>
 <style>
 :root{color-scheme:light;--paper:#fffdfb;--bg:#f7f4f0;--ink:#282322;--mute:#655d58;--line:#e6ddd6;--accent:#693c53;--rose:#f4e7ed;--green:#315c46}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}a{color:inherit;text-decoration:none}button,select,input{font:inherit;color:inherit}button,select,summary{cursor:pointer}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}[hidden]{display:none!important}
@@ -64,28 +75,34 @@ main{padding:clamp(15px,3vw,32px)}.top{padding:19px 20px;margin-bottom:14px;bord
 <nav class="rail" aria-label="Разделы"><div class="rail-title"><span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 4C9 4 5 9 5 15a5 5 0 0 0 5 5c6 0 10-6 9-16ZM5 20 15 9"/></svg></span></div>
 <a class="nav" href="#operations" aria-current="location"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10 10v9"/></svg>Обзор</a>
 <a class="nav" href="#collection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 3h9v9H3Z"/></svg>Файлы</a>
+<a class="nav" href="#integrity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z M8 12l3 3 5-6"/></svg>Контроль</a>
 <a class="nav" href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6m-6 4h6"/></svg>Журнал</a>
 <a class="external" href="http://localhost:5601" target="_blank" rel="noopener">Kibana ↗</a></nav>
-<main><div class="page"><header class="top"><h1>Отзывы, оценки и аналитика ухода</h1><div id="status" class="status" role="status">Ожидание</div></header>
+<main><div class="page"><header class="top"><h1>Отзывы, оценки и аналитика</h1><div id="status" class="status" role="status">Ожидание</div></header>
 <div class="columns" id="operations">
 <section class="card"><h2>Запуск операции</h2>
 <form id="launch" class="controls"><div class="fields"><label>Набор данных<select id="mode"><option value="full">Полный</option><option value="pilot">Пилотный</option><option value="demo">Демо</option></select></label><label id="limit-field" hidden>Лимит отзывов<input id="limit" type="number" min="1" step="1" value="20000" required></label></div>
-<label>Операция<select id="cmd"><option value="download">Сбор данных</option><option value="prepare">Подготовка</option><option value="analyze">Аналитика</option><option value="publish">Публикация результатов</option><option value="dashboard">Дашборд</option><option value="report">HTML-отчёт</option><option value="benchmark">Замеры производительности</option><option value="doctor">Диагностика</option></select></label>
+<label>Операция<select id="cmd"><option value="download">Сбор данных</option><option value="verify">Проверка целостности</option><option value="verify-deep">Полная проверка JSONL</option><option value="prepare">Подготовка</option><option value="analyze">Аналитика</option><option value="publish">Публикация результатов</option><option value="dashboard">Дашборд</option><option value="report">HTML-отчёт</option><option value="benchmark">Замеры производительности</option><option value="doctor">Диагностика</option></select></label>
 <button class="primary" id="start">Запустить</button><output id="error" role="alert" hidden></output></form></section>
 <section class="card"><h2>Ход операции <span id="percent" hidden style="font-size:13px;color:var(--accent);margin-left:6px"></span></h2><p id="stage">Операция не запущена</p><progress aria-label="Ход операции" id="bar" max="100" value="0"></progress><div class="metrics"><div class="metric"><span>Обработано</span><b id="amount">—</b></div><div class="metric"><span>Скорость</span><b id="speed">—</b></div><div class="metric"><span>Осталось</span><b id="eta">—</b></div></div><p id="rows" hidden></p></section></div>
 <section class="card section" id="collection"><div class="section-head"><h2>Файлы набора</h2><input id="search" class="search" type="search" aria-label="Поиск по имени файла" placeholder="Поиск по имени"></div><table><thead><tr><th scope="col">Имя</th><th scope="col">Объём</th></tr></thead><tbody id="files"></tbody></table></section>
+<section class="card section" id="integrity"><div class="section-head"><h2>Целостность хранилища</h2><span id="verify-status" class="status">Не проверено</span></div>
+<p id="verify-date" class="empty">Отчёт о проверке пока отсутствует.</p>
+<div class="metrics"><div class="metric"><span>Файлы / архивы</span><b id="verify-count">—</b></div><div class="metric"><span>Фрагменты JSONL</span><b id="verify-parts">—</b></div><div class="metric"><span>Некорректные строки</span><b id="verify-invalid">—</b></div></div>
+<table><thead><tr><th>Набор</th><th>Записи</th><th>Результат</th></tr></thead><tbody id="verify-datasets"></tbody></table>
+<pre id="verify-errors" hidden></pre><p class="empty">Отображается результат последнего запуска проверки, а не непрерывный контроль файлов.</p></section>
 <details class="card section" id="history"><summary>Журнал операций</summary><pre id="log">Журнал пуст</pre></details></div></main></div>
 <script>
 const $=id=>document.getElementById(id), mb=n=>Number.isFinite(n)?(n/1048576).toFixed(2)+' МиБ':'—', number=n=>Number.isFinite(n)?n.toLocaleString('ru-RU'):'—';
 let sending=false,running=false, polling=false;
 function sync(){
  const demo=$('mode').value==='demo', cmd=$('cmd');
- cmd.options[0].disabled=demo;
- if(demo&&cmd.value==='download')cmd.value='prepare';
+ for(const option of cmd.options)option.disabled=demo&&['download','verify','verify-deep'].includes(option.value);
+ if(cmd.selectedOptions[0].disabled)cmd.value='prepare';
  const pilot=$('mode').value==='pilot'&&cmd.value==='download';
  $('limit-field').hidden=!pilot;$('limit').disabled=!pilot;
 }
-$('cmd').onchange=sync;$('mode').onchange=()=>{sync();drawFiles([]);poll()};
+$('cmd').onchange=sync;$('mode').onchange=()=>{sync();drawFiles([]);drawVerification(null);poll()};
 for(const item of document.querySelectorAll('.nav'))item.onclick=()=>{document.querySelector('.nav[aria-current]')?.removeAttribute('aria-current');item.setAttribute('aria-current','location');if(item.hash==='#history')$('history').open=true};
 let listed=[];
 function drawFiles(files=listed){
@@ -97,6 +114,17 @@ function drawFiles(files=listed){
  $('files').replaceChildren(...visible.map(f=>tr(f.name,mb(f.bytes))));
 }
 $('search').oninput=()=>drawFiles();
+function drawVerification(v){
+ const status=$('verify-status'); status.textContent=!v?'Не проверено':v.manifest_changed?'Манифест изменился':v.status==='ok'?(v.deep?'Полная проверка пройдена':'Базовая проверка пройдена'):'Есть ошибки';
+ status.dataset.tone=!v?'':v.manifest_changed||v.status!=='ok'?'error':'ok';
+ $('verify-date').textContent=v?'Последняя проверка: '+(v.finished_utc||'—')+' · '+number(v.seconds)+' с':'Отчёт о проверке пока отсутствует.';
+ $('verify-count').textContent=v?number(v.files_checked):'—';
+ $('verify-parts').textContent=v?number((v.datasets||[]).reduce((a,d)=>a+d.fragments,0)):'—';
+ $('verify-invalid').textContent=v&&v.deep?number(v.invalid_json_rows):'Не проверялись';
+ const rows=(v?.datasets||[]).map(d=>{const tr=document.createElement('tr');for(const value of [d.kind==='reviews'?'Отзывы':'Метаданные',number(d.rows),d.status==='ok'?'OK':'Ошибка']){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr});
+ $('verify-datasets').replaceChildren(...rows);
+ $('verify-errors').textContent=(v?.errors||[]).join('\n');$('verify-errors').hidden=!$('verify-errors').textContent;
+}
 async function poll(){
  if(polling)return;polling=true;const selected=$('mode').value;
  try{
@@ -115,7 +143,7 @@ async function poll(){
   $('eta').textContent=p.eta!=null?Math.ceil(p.eta)+' с':'—';
   $('rows').textContent=p.rows!=null?'Распаковано: '+number(p.rows)+' строк · '+mb(p.unpacked_bytes):p.matched!=null?'Найдено товаров: '+number(p.matched):'';
   $('rows').hidden=!$('rows').textContent;
-  if(selected===$('mode').value)drawFiles(s.files);
+  if(selected===$('mode').value){drawFiles(s.files);drawVerification(s.verification)}
   const log=$('log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<40;
   if(s.exit!==null&&s.exit!==0&&s.log.length&&log.textContent!==s.log.join('\n'))$('history').open=true;
   log.textContent=s.log.join('\n')||'Журнал пуст';if(bottom)log.scrollTop=log.scrollHeight;
@@ -143,14 +171,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/state?mode='):
             mode=self.path.split('=',1)[1]; mode=mode if mode in ('pilot','full','demo') else 'full'
             with LOCK: s={**STATE,'log':list(LOG)}
-            s['files']=files(mode); self.send(s); return
+            s['files']=files(mode); s['verification']=verification(mode); self.send(s); return
         self.send({'error':'Not found'},404)
     def do_POST(self):
         if self.path!='/start': self.send({'error':'Not found'},404); return
         if self.headers.get('Origin') not in ('http://127.0.0.1:8765','http://localhost:8765'): self.send({'error':'Invalid origin'},403); return
         try:
             n=int(self.headers.get('Content-Length',0)); assert 0<n<4096
-            d=json.loads(self.rfile.read(n)); mode=d['mode']; command=d['command']; limit=int(d['limit']); assert mode in ('full','pilot','demo') and command in COMMANDS and limit>0 and not(mode=='demo' and command=='download')
+            d=json.loads(self.rfile.read(n)); mode=d['mode']; command=d['command']; limit=int(d['limit']); assert mode in ('full','pilot','demo') and command in COMMANDS and limit>0 and not(mode=='demo' and command in ('download','verify','verify-deep'))
         except Exception: self.send({'error':'Некорректные параметры'},400); return
         with LOCK:
             if STATE['running']: self.send({'error':'Операция уже выполняется'},409); return
