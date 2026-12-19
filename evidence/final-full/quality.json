@@ -1,0 +1,38 @@
+{
+  "input_rows": 23911390,
+  "corrupt_json": 0,
+  "invalid_rating": 0,
+  "missing_timestamp": 0,
+  "missing_parent_asin": 0,
+  "valid_without_text": 0,
+  "valid_without_user_id": 0,
+  "valid_rows": 23911390,
+  "output_rows": 23668866,
+  "reviews_without_product": 0,
+  "reviews_unknown_subcategory": 0,
+  "reviewed_products": 1028731,
+  "distinct_users": 11325787,
+  "reviews_without_user": 0,
+  "first_date": "2000-04-01",
+  "last_date": "2023-09-13",
+  "months": 279,
+  "products": 1028914,
+  "products_with_repeated_cards": 0,
+  "products_unknown_subcategory": 0,
+  "duplicates_removed": 242524,
+  "share_without_product": 0.0,
+  "rating_distribution": {
+    "1": 2807663,
+    "2": 1262062,
+    "3": 1699359,
+    "4": 2591169,
+    "5": 15308613
+  },
+  "rules": {
+    "valid": "корректный JSON, rating из {1..5}, timestamp > 0, непустой parent_asin",
+    "dedup": "SHA-256 от user_id, parent_asin, asin, timestamp, rating, title, text",
+    "user": "user_id заменён на SHA-256 псевдоним user_key; исходный идентификатор не сохраняется; при пустом user_id user_key = null",
+    "products": "одна карточка на parent_asin: максимум rating_number, затем длина пути категорий",
+    "subcategory": "второй уровень categories; без пути или без карточки — Unknown"
+  }
+}

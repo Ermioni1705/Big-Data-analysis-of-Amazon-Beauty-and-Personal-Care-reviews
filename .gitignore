@@ -7,3 +7,6 @@ spark-warehouse/
 artifacts/
 .env
 *.log
+.beauty-backups/
+*.bak
+full_results.zip

@@ -1,0 +1,117 @@
+{
+  "mode": "full",
+  "rows": 23668866,
+  "tasks": {
+    "1": {
+      "marts": {
+        "monthly_stats": 279,
+        "user_activity": 7,
+        "user_threshold_sensitivity": 4,
+        "user_share_distribution": 10
+      },
+      "period": {
+        "first_date": "2000-04-01",
+        "last_date": "2023-09-13"
+      },
+      "partial_months": [
+        "2023-09"
+      ],
+      "reviews_without_user": 0,
+      "min_user_reviews": 10,
+      "reviews_with_user": 23668866,
+      "note": "Доля 'в основном низких' = доля пользователей с low_share >= 0.5, 'в основном высоких' = high_share >= 0.9 среди пользователей с n >= порога. Отзывы с пустым user_id исключены из статистики пользователей (reviews_without_user).",
+      "status": "ok"
+    },
+    "2": {
+      "marts": {
+        "category_stats": 118,
+        "category_sensitivity": 5
+      },
+      "min_reviews": 100,
+      "groups_total": 118,
+      "groups_included": 39,
+      "note": "Интервалы Уилсона — описательный ориентир: отзывы одного товара могут быть зависимы.",
+      "status": "ok"
+    },
+    "3": {
+      "marts": {
+        "aspect_by_rating": 15,
+        "aspect_stats": 3,
+        "aspect_by_category": 75
+      },
+      "note": "Упоминание аспекта не означает негатив к нему. Выборка для ручной проверки: manual_check/aspect_sample.json (поле relevant заполняется вручную).",
+      "status": "ok"
+    },
+    "4": {
+      "marts": {
+        "anomalies": 5136,
+        "anomaly_series": 72819
+      },
+      "products_checked": 7445,
+      "product_months_checked": 114872,
+      "anomalies": 5136,
+      "rule": {
+        "min_reviews_per_month": 20,
+        "min_history_months": 3,
+        "z_limit": 3.0,
+        "min_low_reviews": 3,
+        "scale": "max(1.4826*MAD, sqrt(p0*(1-p0)/n)), p0 = медиана, ограниченная [1/n, 1-1/n]",
+        "baseline": "медиана доли низких оценок за все предыдущие оцениваемые месяцы товара"
+      },
+      "note": "Разметки нет, поэтому точность детектора не заявляется; см. manual_check/anomaly_sample.json.",
+      "status": "ok"
+    },
+    "5": {
+      "status": "ok",
+      "positive_class": "low (1-2 stars)",
+      "max_training_rows": 50000,
+      "periods": {
+        "train": [
+          "2000-04-01",
+          "2021-06-01"
+        ],
+        "validation": [
+          "2021-07-01",
+          "2022-07-01"
+        ],
+        "test": [
+          "2022-08-01",
+          "2023-09-01"
+        ]
+      },
+      "rows_before_cap": {
+        "train": 15592093,
+        "validation": 3331459,
+        "test": 3045955
+      },
+      "sizes": {
+        "train": {
+          "rows": 50000,
+          "low": 8503
+        },
+        "validation": {
+          "rows": 49477,
+          "low": 12046,
+          "removed_duplicates_of_earlier_parts": 523
+        },
+        "test": {
+          "rows": 49496,
+          "low": 10668,
+          "removed_duplicates_of_earlier_parts": 504
+        }
+      },
+      "marts": {
+        "classification_metrics": 8,
+        "confusion": 16,
+        "classification_errors_by_category": 24,
+        "classification_top_terms": 50
+      },
+      "selected_model": "tfidf_uni_bigram_lr",
+      "test_macro_f1": 0.9077,
+      "test_pr_auc": 0.9001,
+      "threshold": 0.442,
+      "threshold_step": 0.001,
+      "note": "Звёзды — слабая метка; метрики относятся к более позднему тестовому периоду."
+    }
+  }
+}

@@ -34,6 +34,8 @@ def main():
     elif a.command=="verify":
         from src.verify import run
         run(a.mode,a.deep)
+        from src.source_manifest import bind
+        bind(a.mode)
     elif a.command=="demo":
         from src.demo import run
         run()

@@ -1,17 +1,22 @@
 """Локальная панель управления Docker Compose. Только стандартная библиотека Python."""
+import re
 import json, subprocess, threading, os, webbrowser, sys
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from collections import deque
+from analytics_view import render as render_analytics
 ROOT=Path(__file__).resolve().parent
 LOCK=threading.Lock(); LOG=deque(maxlen=250); STATE={'running':False,'exit':None,'progress':{},'mode':'full','command':''}
-COMMANDS={'download','prepare','analyze','publish','dashboard','report','doctor','benchmark','verify','verify-deep'}
+COMMANDS={'download','prepare','analyze','publish','dashboard','report','doctor','benchmark','verify','verify-deep','demo','dashboard-import','publish-check'}
 
-def worker(mode, command, limit):
+def worker(mode, command, limit, tasks, cap):
     try:
         args=['docker','compose','run','--rm','-T','app','--mode',mode,command]
         if command=='verify-deep': args[-1:]=['verify','--deep']
         if command=='download' and mode=='pilot': args+=['--limit',str(limit)]
+        if command=='analyze': args+=['--tasks',','.join(map(str,tasks)),'--max-training-rows',str(cap)]
+        if command=='publish-check': args[-1:]=['publish','--dry-run']
+        if command=='dashboard-import': args[-1:]=['dashboard','--import-now']
         p=subprocess.Popen(args,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')
         for line in p.stdout:
             line=line.rstrip()
@@ -19,12 +24,17 @@ def worker(mode, command, limit):
                 if line.startswith('PROGRESS '):
                     try: STATE['progress']=json.loads(line[9:])
                     except ValueError: LOG.append(line)
-                else: LOG.append(line)
+                elif (stages:=re.findall(r'Stage (\d+):[^\]]*?\((\d+)\s*\+\s*(\d+)\)\s*/\s*(\d+)',line)):
+                    st,done,active,total=stages[-1]
+                    STATE['progress']={'stage':'Spark · стадия '+st,'unit':'tasks','done':int(done),'total':int(total)}
+                else:
+                    if STATE['progress'].get('unit')=='tasks': STATE['progress']={}
+                    LOG.append(line)
         code=p.wait()
     except Exception as e:
         with LOCK: LOG.append(str(e))
         code=1
-    with LOCK: STATE.update(running=False,exit=code)
+    with LOCK: STATE.update(running=False,exit=code,progress={})
 
 def files(mode):
     raw=ROOT/'data'/mode/'raw'; out=[]
@@ -41,8 +51,12 @@ def verification(mode):
         path=ROOT/'results'/mode/'verification.json'
         report=json.loads(path.read_text(encoding='utf-8'))
         manifest=ROOT/'data'/mode/'data_manifest.json'
-        import hashlib
-        report['manifest_changed']=not manifest.is_file() or hashlib.sha256(manifest.read_bytes()).hexdigest()!=report.get('manifest_sha256')
+        from src.source_manifest import changed
+        side=path.with_name('verified_source.json')
+        try:
+            report['manifest_changed']=changed(manifest.read_bytes(),report,json.loads(side.read_text(encoding='utf-8')) if side.exists() else {})
+        except (ValueError,OSError,TypeError,AttributeError):
+            report['manifest_changed']=True
         return report
     except (OSError, ValueError): return None
 
@@ -77,12 +91,14 @@ main{padding:clamp(15px,3vw,32px)}.top{padding:19px 20px;margin-bottom:14px;bord
 <a class="nav" href="#collection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2 3h9v9H3Z"/></svg>Файлы</a>
 <a class="nav" href="#integrity"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z M8 12l3 3 5-6"/></svg>Контроль</a>
 <a class="nav" href="#history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6m-6 4h6"/></svg>Журнал</a>
-<a class="external" href="http://localhost:5601" target="_blank" rel="noopener">Kibana ↗</a></nav>
-<main><div class="page"><header class="top"><h1>Отзывы, оценки и аналитика</h1><div id="status" class="status" role="status">Ожидание</div></header>
+<a class="nav" id="analytics-link" href="/analytics?mode=full">Аналитика</a>
+<a class="external" id="kib" href="http://localhost:5601" target="_blank" rel="noopener">Kibana ↗</a><a class="external" id="report-link" href="/report?mode=full" hidden target="_blank" rel="noopener">HTML-отчёт ↗</a></nav>
+<main><div class="page"><header class="top"><h1>Отзывы, оценки и аналитика ухода</h1><div id="status" class="status" role="status">Ожидание</div></header>
 <div class="columns" id="operations">
 <section class="card"><h2>Запуск операции</h2>
 <form id="launch" class="controls"><div class="fields"><label>Набор данных<select id="mode"><option value="full">Полный</option><option value="pilot">Пилотный</option><option value="demo">Демо</option></select></label><label id="limit-field" hidden>Лимит отзывов<input id="limit" type="number" min="1" step="1" value="20000" required></label></div>
-<label>Операция<select id="cmd"><option value="download">Сбор данных</option><option value="verify">Проверка целостности</option><option value="verify-deep">Полная проверка JSONL</option><option value="prepare">Подготовка</option><option value="analyze">Аналитика</option><option value="publish">Публикация результатов</option><option value="dashboard">Дашборд</option><option value="report">HTML-отчёт</option><option value="benchmark">Замеры производительности</option><option value="doctor">Диагностика</option></select></label>
+<label>Операция<select id="cmd"><option value="demo">Полный сценарий Demo</option><option value="download">Сбор данных</option><option value="verify">Проверка целостности</option><option value="verify-deep">Полная проверка JSONL</option><option value="prepare">Подготовка</option><option value="analyze">Аналитика</option><option value="publish">Публикация результатов</option><option value="publish-check">Проверить публикацию (без записи)</option><option value="dashboard">Сформировать дашборд</option><option value="dashboard-import">Сформировать и импортировать в Kibana</option><option value="report">HTML-отчёт</option><option value="benchmark">Замеры производительности</option><option value="doctor">Диагностика</option></select></label>
+<fieldset id="analysis-options" hidden><legend>Аналитические задачи</legend><label style="display:inline-flex;align-items:center;margin-right:10px"><input type="checkbox" name="task" style="width:auto;min-height:0" value="1" checked>Динамика</label><label style="display:inline-flex;align-items:center;margin-right:10px"><input type="checkbox" name="task" style="width:auto;min-height:0" value="2" checked>Подкатегории</label><label style="display:inline-flex;align-items:center;margin-right:10px"><input type="checkbox" name="task" style="width:auto;min-height:0" value="3" checked>Аспекты</label><label style="display:inline-flex;align-items:center;margin-right:10px"><input type="checkbox" name="task" style="width:auto;min-height:0" value="4" checked>Аномалии</label><label style="display:inline-flex;align-items:center;margin-right:10px"><input type="checkbox" name="task" style="width:auto;min-height:0" value="5" checked>Классификация</label><label>Лимит строк на каждую выборку<input id="cap" type="number" min="2" step="1" value="50000"></label></fieldset>
 <button class="primary" id="start">Запустить</button><output id="error" role="alert" hidden></output></form></section>
 <section class="card"><h2>Ход операции <span id="percent" hidden style="font-size:13px;color:var(--accent);margin-left:6px"></span></h2><p id="stage">Операция не запущена</p><progress aria-label="Ход операции" id="bar" max="100" value="0"></progress><div class="metrics"><div class="metric"><span>Обработано</span><b id="amount">—</b></div><div class="metric"><span>Скорость</span><b id="speed">—</b></div><div class="metric"><span>Осталось</span><b id="eta">—</b></div></div><p id="rows" hidden></p></section></div>
 <section class="card section" id="collection"><div class="section-head"><h2>Файлы набора</h2><input id="search" class="search" type="search" aria-label="Поиск по имени файла" placeholder="Поиск по имени"></div><table><thead><tr><th scope="col">Имя</th><th scope="col">Объём</th></tr></thead><tbody id="files"></tbody></table></section>
@@ -97,8 +113,12 @@ const $=id=>document.getElementById(id), mb=n=>Number.isFinite(n)?(n/1048576).to
 let sending=false,running=false, polling=false;
 function sync(){
  const demo=$('mode').value==='demo', cmd=$('cmd');
- for(const option of cmd.options)option.disabled=demo&&['download','verify','verify-deep'].includes(option.value);
- if(cmd.selectedOptions[0].disabled)cmd.value='prepare';
+ for(const option of cmd.options)option.disabled=(demo&&['download','verify','verify-deep'].includes(option.value))||(!demo&&option.value==='demo');
+ $('analytics-link').href='/analytics?mode='+$('mode').value;
+ if(cmd.selectedOptions[0].disabled)cmd.value=demo?'demo':'publish-check';
+ $('analysis-options').hidden=cmd.value!=='analyze';$('analysis-options').disabled=cmd.value!=='analyze';
+ $('report-link').href='/report?mode='+$('mode').value;
+ $('kib').href='http://localhost:5601/app/dashboards#/view/amazon-beauty-'+$('mode').value+'-dashboard';
  const pilot=$('mode').value==='pilot'&&cmd.value==='download';
  $('limit-field').hidden=!pilot;$('limit').disabled=!pilot;
 }
@@ -115,7 +135,7 @@ function drawFiles(files=listed){
 }
 $('search').oninput=()=>drawFiles();
 function drawVerification(v){
- const status=$('verify-status'); status.textContent=!v?'Не проверено':v.manifest_changed?'Манифест изменился':v.status==='ok'?(v.deep?'Полная проверка пройдена':'Базовая проверка пройдена'):'Есть ошибки';
+ const status=$('verify-status'); status.textContent=!v?'Не проверено':v.manifest_changed?'Исходный манифест не подтверждён':v.status==='ok'?(v.deep?'Полная проверка пройдена':'Базовая проверка пройдена'):'Есть ошибки';
  status.dataset.tone=!v?'':v.manifest_changed||v.status!=='ok'?'error':'ok';
  $('verify-date').textContent=v?'Последняя проверка: '+(v.finished_utc||'—')+' · '+number(v.seconds)+' с':'Отчёт о проверке пока отсутствует.';
  $('verify-count').textContent=v?number(v.files_checked):'—';
@@ -137,13 +157,13 @@ async function poll(){
   if(p.total>0)$('bar').value=Math.max(0,Math.min(100,p.done/p.total*100));else if(running)$('bar').removeAttribute('value');else $('bar').value=s.exit===0?100:0;
   const percent=$('percent');
   percent.hidden=!(p.total>0 && Number.isFinite(p.done));
-  percent.textContent=percent.hidden?'':Math.round($('bar').value)+'%';
-  $('amount').textContent=p.stage?(p.unit==='rows'?number(p.done)+' / '+number(p.total)+' строк':mb(p.done)+' / '+mb(p.total)):'—';
+  percent.textContent=percent.hidden?'':Math.round($('bar').value)+'% этапа';
+  $('amount').textContent=p.stage?(p.unit==='tasks'?number(p.done)+' / '+number(p.total)+' задач стадии':p.unit==='rows'?number(p.done)+' / '+number(p.total)+' строк':mb(p.done)+' / '+mb(p.total)):'—';
   $('speed').textContent=p.speed?(p.unit==='rows'?number(Math.round(p.speed))+' строк/с':mb(p.speed)+'/с'):'—';
   $('eta').textContent=p.eta!=null?Math.ceil(p.eta)+' с':'—';
   $('rows').textContent=p.rows!=null?'Распаковано: '+number(p.rows)+' строк · '+mb(p.unpacked_bytes):p.matched!=null?'Найдено товаров: '+number(p.matched):'';
   $('rows').hidden=!$('rows').textContent;
-  if(selected===$('mode').value){drawFiles(s.files);drawVerification(s.verification)}
+  if(selected===$('mode').value){drawFiles(s.files);drawVerification(s.verification);$('report-link').hidden=!s.has_report}
   const log=$('log'),bottom=log.scrollHeight-log.scrollTop-log.clientHeight<40;
   if(s.exit!==null&&s.exit!==0&&s.log.length&&log.textContent!==s.log.join('\n'))$('history').open=true;
   log.textContent=s.log.join('\n')||'Журнал пуст';if(bottom)log.scrollTop=log.scrollHeight;
@@ -153,7 +173,7 @@ async function poll(){
 $('launch').onsubmit=async e=>{
  e.preventDefault();if(running||sending)return;sending=true;$('start').disabled=true;$('error').hidden=true;
  try{
-  const r=await fetch('/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('mode').value,command:$('cmd').value,limit:$('limit').disabled?20000:Number($('limit').value)})});
+  const r=await fetch('/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:$('mode').value,command:$('cmd').value,tasks:[...document.querySelectorAll('[name=task]:checked')].map(x=>Number(x.value)),cap:Number($('cap').value),limit:$('limit').disabled?20000:Number($('limit').value)})});
   const s=await r.json();if(!r.ok)throw new Error(s.error||'Не удалось запустить операцию');running=true;
  }catch(e){$('error').textContent=e.message;$('error').hidden=false}
  finally{sending=false;$('start').disabled=running;poll()}
@@ -164,22 +184,59 @@ sync();drawFiles([]);poll();setInterval(poll,1500);
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def send(self,data,status=200,kind='application/json'):
-        b=(json.dumps(data,ensure_ascii=False) if kind=='application/json' else data).encode('utf-8'); self.send_response(status); self.send_header('Content-Type',kind+'; charset=utf-8'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.end_headers(); self.wfile.write(b)
+    def send(self, data, status=200, kind='application/json'):
+        b = (json.dumps(data, ensure_ascii=False) if kind == 'application/json' else data).encode('utf-8')
+        try:
+            self.send_response(status)
+            self.send_header('Content-Type', kind + '; charset=utf-8')
+            self.send_header('Content-Length', str(len(b)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(b)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            return
+
     def do_GET(self):
-        if self.path=='/': self.send(HTML,kind='text/html'); return
+        if self.path == '/':
+            self.send(HTML, kind='text/html')
+            return
+        if self.path.startswith('/analytics?mode='):
+            mode = self.path.split('=', 1)[1]
+            if mode not in ('demo', 'pilot', 'full'):
+                self.send({'error': 'Invalid mode'}, 400)
+                return
+            self.send(render_analytics(ROOT, mode), kind='text/html')
+            return
+        if self.path.startswith('/report?mode='):
+            mode=self.path.split('=',1)[1]
+            if mode not in ('full','demo','pilot'): self.send({'error':'Invalid mode'},400); return
+            file=ROOT/'results'/mode/'report/report.html'
+            if file.is_file(): self.send(file.read_text(encoding='utf-8'),kind='text/html')
+            else: self.send('Отчёт ещё не сформирован.',404,'text/plain')
+            return
         if self.path.startswith('/state?mode='):
-            mode=self.path.split('=',1)[1]; mode=mode if mode in ('pilot','full','demo') else 'full'
-            with LOCK: s={**STATE,'log':list(LOG)}
-            s['files']=files(mode); s['verification']=verification(mode); self.send(s); return
-        self.send({'error':'Not found'},404)
+            mode = self.path.split('=', 1)[1]
+            mode = mode if mode in ('pilot', 'full', 'demo') else 'full'
+            with LOCK:
+                s = {**STATE, 'log': list(LOG)}
+            s['has_report']=(ROOT/'results'/mode/'report/report.html').is_file()
+            s['files'] = files(mode)
+            s['verification'] = verification(mode)
+            self.send(s)
+            return
+        self.send({'error': 'Not found'}, 404)
+
     def do_POST(self):
         if self.path!='/start': self.send({'error':'Not found'},404); return
         if self.headers.get('Origin') not in ('http://127.0.0.1:8765','http://localhost:8765'): self.send({'error':'Invalid origin'},403); return
         try:
-            n=int(self.headers.get('Content-Length',0)); assert 0<n<4096
-            d=json.loads(self.rfile.read(n)); mode=d['mode']; command=d['command']; limit=int(d['limit']); assert mode in ('full','pilot','demo') and command in COMMANDS and limit>0 and not(mode=='demo' and command in ('download','verify','verify-deep'))
-        except Exception: self.send({'error':'Некорректные параметры'},400); return
+            n=int(self.headers.get('Content-Length',0))
+            if not 0<n<4096:raise ValueError
+            d=json.loads(self.rfile.read(n)); mode=d['mode']; command=d['command']; limit=int(d['limit'])
+            if mode not in ('full','pilot','demo') or command not in COMMANDS or limit<1 or (mode=='demo' and command in ('download','verify','verify-deep')) or (command=='demo' and mode!='demo'):raise ValueError
+            tasks=d.get('tasks',[1,2,3,4,5]); cap=d.get('cap',50000)
+            if command=='analyze' and (type(cap) is not int or cap<2 or not isinstance(tasks,list) or not tasks or any(type(t) is not int or not 1<=t<=5 for t in tasks) or len(tasks)!=len(set(tasks))): raise ValueError
+        except Exception: self.send({'error':'Проверьте параметры: выберите задачи и лимит строк не меньше двух.'},400); return
         with LOCK:
             if STATE['running']: self.send({'error':'Операция уже выполняется'},409); return
             try:
@@ -187,9 +244,18 @@ class Handler(BaseHTTPRequestHandler):
                 if check.returncode: raise RuntimeError(check.stderr)
                 if check.stdout.strip() not in ('','[]'): self.send({'error':'Контейнер app уже работает. Завершите предыдущий запуск.'},409); return
             except Exception as e: self.send({'error':str(e)},503); return
-            STATE.update(running=True,exit=None,progress={},mode=mode,command=command); LOG.clear(); threading.Thread(target=worker,args=(mode,command,limit),daemon=True).start()
+            STATE.update(running=True,exit=None,progress={},mode=mode,command=command); LOG.clear(); threading.Thread(target=worker,args=(mode,command,limit,tasks,cap),daemon=True).start()
         self.send({'ok':True})
 
-if __name__=='__main__':
-    server=ThreadingHTTPServer(('127.0.0.1',8765),Handler)
-    print('http://127.0.0.1:8765',flush=True); webbrowser.open('http://127.0.0.1:8765'); server.serve_forever()
+if __name__ == '__main__':
+    server = ThreadingHTTPServer(('127.0.0.1', 8765), Handler)
+
+    print('http://127.0.0.1:8765', flush=True)
+    webbrowser.open('http://127.0.0.1:8765')
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\nСервер остановлен.')
+    finally:
+        server.server_close()
