@@ -1,0 +1,48 @@
+{
+  "mode": "full",
+  "deep": true,
+  "status": "ok",
+  "started_utc": "2026-12-03T14:00:42.671765+00:00",
+  "manifest_sha256": "31960039b5b7ad739e0ab0c91034554c5f62312c93412a1189186a5933552647",
+  "archives_checked": 2,
+  "files_checked": 2,
+  "missing_files": 0,
+  "checksum_mismatches": 0,
+  "size_mismatches": 0,
+  "invalid_json_rows": 0,
+  "errors": [],
+  "datasets": [
+    {
+      "kind": "reviews",
+      "expected_bytes": 2960355713,
+      "expected_sha256": "137f8d472285fbe03f7de1ee147c06f48095607f29557361f55850844262f151",
+      "actual_sha256": "137f8d472285fbe03f7de1ee147c06f48095607f29557361f55850844262f151",
+      "actual_bytes": 2960355713,
+      "fragments": 165,
+      "unpacked_bytes": 11021458876,
+      "rows": 23911390,
+      "invalid_json_rows": 0,
+      "archive_matches_jsonl": true,
+      "status": "ok",
+      "invalid_examples": [],
+      "jsonl_sha256": "24f139d51014f50c052b69bdf5ca95e2e2656e80aabda2da3fdad29bb1931a53"
+    },
+    {
+      "kind": "meta",
+      "expected_bytes": 711243207,
+      "expected_sha256": "9b5ff26c24368f8844637e01f6c3190e00933a776d36afb4ae00b5074b1375c0",
+      "actual_sha256": "9b5ff26c24368f8844637e01f6c3190e00933a776d36afb4ae00b5074b1375c0",
+      "actual_bytes": 711243207,
+      "fragments": 43,
+      "unpacked_bytes": 2835194976,
+      "rows": 1028914,
+      "invalid_json_rows": 0,
+      "archive_matches_jsonl": true,
+      "status": "ok",
+      "invalid_examples": [],
+      "jsonl_sha256": "c8a69eba6579f1a3a2b6d6d564846f3c59839d0c859ff180a63a97a245c3bec2"
+    }
+  ],
+  "finished_utc": "2026-12-03T15:58:15.799680+00:00",
+  "seconds": 7641.0652
+}

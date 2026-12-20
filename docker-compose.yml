@@ -9,7 +9,7 @@ services:
       MPLCONFIGDIR: /tmp/matplotlib
     volumes:
       - .:/app
-    mem_limit: 5g
+    mem_limit: 6g
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.19.0
     environment:

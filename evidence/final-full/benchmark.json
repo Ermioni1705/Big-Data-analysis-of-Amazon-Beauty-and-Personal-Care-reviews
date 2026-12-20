@@ -1,0 +1,47 @@
+{
+  "mode": "full",
+  "repeats": 2,
+  "cpu_count": 20,
+  "summary": [
+    {
+      "master": "local[1]",
+      "cores": 1,
+      "repeats": 2,
+      "rows": 23668866,
+      "median_seconds": 1598.0449,
+      "min_seconds": 1591.7125,
+      "max_seconds": 1604.3773,
+      "median_rows_per_second": 14811.1,
+      "speedup_vs_local1": 1.0,
+      "efficiency": 1.0,
+      "median_startup_seconds": 10.5923
+    },
+    {
+      "master": "local[2]",
+      "cores": 2,
+      "repeats": 2,
+      "rows": 23668866,
+      "median_seconds": 658.4408,
+      "min_seconds": 540.8302,
+      "max_seconds": 776.0515,
+      "median_rows_per_second": 35946.8,
+      "speedup_vs_local1": 2.427,
+      "efficiency": 1.214,
+      "median_startup_seconds": 10.6565
+    },
+    {
+      "master": "local[4]",
+      "cores": 4,
+      "repeats": 2,
+      "rows": 23668866,
+      "median_seconds": 338.9893,
+      "min_seconds": 294.6609,
+      "max_seconds": 383.3177,
+      "median_rows_per_second": 69821.9,
+      "speedup_vs_local1": 4.714,
+      "efficiency": 1.179,
+      "median_startup_seconds": 10.775
+    }
+  ],
+  "note": "Измерен локальный параллелизм на одной машине. Представлены медианы двух повторов; результаты могут зависеть от кэширования, диска и фоновой нагрузки. Время запуска JVM указано отдельно."
+}

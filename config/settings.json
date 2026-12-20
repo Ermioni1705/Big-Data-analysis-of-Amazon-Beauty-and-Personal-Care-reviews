@@ -1,7 +1,7 @@
 {
   "spark_master": "local[2]",
   "shuffle_partitions": 8,
-  "driver_memory": "2g",
+  "driver_memory": "4g",
   "pilot_reviews": 20000,
   "pilot_meta_scan": 200000,
   "shard_bytes": 67108864,

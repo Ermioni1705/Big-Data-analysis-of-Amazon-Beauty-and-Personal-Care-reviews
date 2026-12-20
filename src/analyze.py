@@ -488,7 +488,10 @@ def run(spark, mode, tasks, max_training_rows):
     c = config()
     full = spark.read.parquet(str(source))
     # В кеш — только узкая проекция без текстов; при нехватке памяти Spark выгружает её на диск.
-    base = full.select(*BASE_COLUMNS).persist(StorageLevel.MEMORY_AND_DISK)
+    base = full.select(*BASE_COLUMNS)
+
+    if mode != "full":
+        base = base.persist(StorageLevel.MEMORY_AND_DISK)
     products_path = data / "processed" / "products"
     products = (spark.read.parquet(str(products_path)) if products_path.exists()
                 else spark.createDataFrame([], "parent_asin string, product_title string"))
