@@ -2,13 +2,13 @@
 
 Курсовой проект по дисциплине «Наука о данных и аналитика больших объемов информации».
 
-
-
 ## 1. О проекте
 
-Цель проекта - разработать систему сбора, хранения, обработки и визуализации отзывов о косметических средствах и товарах личного ухода. Система предназначена для исследования пользовательских оценок, выявления различий между категориями товаров, анализа текстов отзывов и обнаружения необычных изменений потребительских оценок.
+Цель проекта - разработать систему сбора, хранения, обработки, индексирования и визуализации отзывов о косметических средствах и товарах личного ухода. Система позволяет исследовать динамику оценок, поведение пользователей, различия между категориями товаров, темы отзывов и аномальные изменения оценок, а также классифицировать отзывы по тексту.
 
-Источник данных - [Amazon Reviews 2023 (McAuley Lab)](https://amazon-reviews-2023.github.io/), категория Beauty and Personal Care. Используются две выгрузки: отзывы покупателей и метаданные товаров. Связь между ними устанавливается по полю `parent_asin`.
+Источник - [Amazon Reviews 2023 (McAuley Lab)](https://amazon-reviews-2023.github.io/), категория Beauty and Personal Care. Используются отзывы и метаданные товаров, связанные по `parent_asin`.
+
+В ветке `main` объединены все три модуля. Полный массив был загружен и обработан на компьютере участника команды, результаты всех пяти задач и замеров сохранены. Для демонстрации на другом компьютере **скачивать исходный датасет повторно не обязательно**: можно выполнить сценарий demo или перенести готовые аналитические витрины full.
 
 ### Пять аналитических задач
 
@@ -26,16 +26,16 @@
 
 ```mermaid
 flowchart TD
-    A[Amazon Reviews 2023] --> B[Модуль 1: сбор данных]
-    B --> C[Raw JSONL и манифест]
-    C --> D[Модуль 2: подготовка PySpark]
-    D --> E[Parquet]
+    A[Amazon Reviews 2023] --> B[Сбор и проверка]
+    B --> C[Архивы GZip и JSONL]
+    C --> D[Подготовка PySpark]
+    D --> E[Файлы Parquet]
     E --> F[Аналитика и Spark ML]
     F --> G[Аналитические витрины JSON]
-    G --> H[Модуль 3: Elasticsearch]
+    G --> H[Elasticsearch]
     H --> I[Kibana]
-    G --> J[HTML-отчет]
-    UI[Веб-интерфейс / CLI] -. управление .-> B
+    G --> J[HTML-отчет и веб-аналитика]
+    UI[Веб-интерфейс и CLI] -. управление .-> B
     UI -. управление .-> D
     UI -. управление .-> F
     UI -. управление .-> H
@@ -43,61 +43,87 @@ flowchart TD
 
 | Компонент | Технологии | Назначение |
 |---|---|---|
-| Сбор | Python 3.11, Requests, HTTPS, GZip | Получение исходных данных |
-| Хранение | JSONL, Parquet | Файловое хранение исходных и подготовленных данных |
-| Обработка | Apache Spark 4.0.1, Java 17 в Docker | Очистка, объединение и агрегация |
-| Машинное обучение | Spark ML | Классификация текстов |
-| Индексирование | Elasticsearch 8.19.0 | Хранение и поиск аналитических витрин |
-| Визуализация | Kibana 8.19.0, HTML | Графики и отчеты |
-| Управление | Python HTTP Server, HTML, CSS, JavaScript | Запуск операций и мониторинг |
-| Инфраструктура | Docker Compose | Воспроизводимое окружение |
+| Сбор и проверка | Python 3.11, Requests, HTTPS, GZip, SHA-256 | Загрузка, распаковка, манифест, контроль целостности |
+| Хранение | JSONL и Parquet | Исходные и подготовленные данные |
+| Обработка | Apache Spark 4.0.1, Java 17 в Docker | Очистка, дедупликация, объединение, агрегация |
+| Машинное обучение | Spark ML | TF-IDF, логистическая регрессия, оценка качества |
+| Индексирование | Elasticsearch 8.19.0 | Валидация, Bulk API, строгие схемы, атомарное переключение алиасов |
+| Визуализация | Kibana 8.19.0, Vega-Lite, HTML/SVG | Дашборды и автономный отчет |
+| Управление | Python HTTP Server, HTML, CSS, JavaScript | Запуск операций, журнал и просмотр результатов |
+| Инфраструктура | Docker Compose | Единое окружение программы |
 
-Parquet, файловый формат, а не СУБД. Elasticsearch используется для аналитических витрин.
+Parquet - файловый колоночный формат, не СУБД. Elasticsearch применяется к агрегированным аналитическим витринам, а не ко всем исходным отзывам.
 
-## 3. Распределение модулей и текущее состояние
+## 3. Модули и структура проекта
 
-| Модуль | Файлы | Состояние в текущей версии |
+| Модуль | Основные файлы | Реализация |
 |---|---|---|
-| 1. Сбор и хранение| `src/ingest.py`, `src/storage.py` | Сбор проверен в pilot и full; инвентаризация после подготовки требует интеграции |
-| 2. Обработка и аналитика | `src/prepare.py`, `src/analyze.py`, `src/classifier.py`, `src/benchmark.py` | Предстоит реализовать и добавить |
-| 3. Индексирование и визуализация | `src/publish.py`, `src/report.py`, `dashboards/` | Предстоит реализовать и добавить |
-| Общая инфраструктура | `main.py`, `src/common.py`, `config/settings.json`, Docker, `web_ui.py` | Подготовлена |
+| 1. Сбор и хранение | `src/ingest.py`, `src/storage.py`, `src/verify.py`, `src/source_manifest.py` | Пилотная и полная загрузка, возобновление при поддержке HTTP Range, GZip CRC, фрагменты JSONL около 64 МиБ, SHA-256, проверка хранилища |
+| 2. Подготовка и аналитика | `src/prepare.py`, `src/analyze.py`, `src/classifier.py`, `src/benchmark.py`, `src/demo.py` | Очистка, Parquet, пять задач, 15 аналитических витрин и две витрины замеров |
+| 3. Индексирование и визуализация | `src/marts.py`, `src/publish.py`, `src/dashboards.py`, `src/charts.py`, `src/report.py`, `analytics_view.py` | Проверка схем, Elasticsearch, Kibana, графики, HTML-отчет |
+| Общая инфраструктура | `main.py`, `src/common.py`, `config/settings.json`, `Dockerfile`, `docker-compose.yml`, `web_ui.py` | CLI, конфигурация, журналы, управление через браузер |
 
-В ветке main опубликован первый модуль и общая инфраструктура. Команды остальных модулей предусмотрены в main.py, но до добавления соответствующих исходников не работают. Полный сквозной сценарий пока не подтвержден.
+```text
+data/<mode>/
+    data_manifest.json
+    raw/                  # JSONL или GZip и JSONL-фрагменты
+    processed/           # reviews/, products/ в Parquet
+results/<mode>/
+    quality.json
+    verification.json
+    analysis_summary.json
+    experiments.jsonl
+    <имя витрины>/part-*.json
+    benchmark.json
+    publish_manifest.json
+    report/report.html
+dashboards/              # NDJSON, формируется из кода
+evidence/final-full/     # сохраненные сводки реального эксперимента
+docs/processing.md       # описание схем и методики
+```
 
-## 4. Что реализовано в первом модуле
+Каталоги `data/` и `results/` не входят в Git. В `evidence/final-full/` сохранены компактные свидетельства полного запуска, но они не заменяют все витрины из `results/full/`.
 
-- Пилотный и полный сбор реальных данных по HTTPS.
-- Продолжение загрузки при поддержке HTTP Range, повторные попытки и тайм-ауты.
-- Повторное использование скачанных архивов.
-- Распаковка GZip с проверкой CRC в полном режиме.
-- Разбиение полного массива на JSONL-файлы целевого размера 64 МиБ (границы записей сохраняются).
-- Расчет локальных SHA-256, формирование манифеста и журнала экспериментов.
-- Отображение в веб-интерфейсе.
-- Оптимизация распаковки: однократное чтение конфигурации и буферизированная запись.
+Подробнее о правилах очистки и полях 17 витрин: [docs/processing.md](docs/processing.md). Идентификаторы пользователей и тексты отзывов не публикуются в Elasticsearch; служебные выборки `manual_check/` могут содержать фрагменты текстов и не входят в публичный дистрибутив.
 
-### Результаты локальных запусков
+## 4. Результаты на реальных данных
+
+Сохраненные отчеты: [проверка целостности](evidence/final-full/verification.json), [качество данных](evidence/final-full/quality.json), [аналитика](evidence/final-full/analysis_summary.json), [замеры](evidence/final-full/benchmark.json).
 
 | Показатель | Значение |
 |---|---:|
-| Отзывы в pilot | 20 000 |
-| Найденные уникальные товары в pilot | 5 424 из 16 143 |
-| Размер пилотных данных | 36,68 МБ |
-| Время пилотного сбора | 125,5582 с |
-| Распакованные отзывы full | 10 510,88 МиБ |
-| Распакованные метаданные full | 2 703,85 МиБ |
-| Общий распакованный объем full | около 12,90 ГиБ |
-| Время последнего полного запуска | 1653,1052 с |
+| Исходные отзывы | 23 911 390 |
+| Метаданные товаров | 1 028 914 |
+| Распакованный объем JSONL | около 12,90 ГиБ |
+| Проверенные архивы / фрагменты | 2 / 208 |
+| Некорректные JSONL-строки при глубокой проверке | 0 |
+| Удалено дублей отзывов | 242 524 |
+| Отзывы после подготовки | 23 668 866 |
+| Период | 01.04.2000 - 13.09.2023 |
+| Месяцы с отзывами | 279 |
+| Подкатегории всего / прошли порог 100 отзывов | 118 / 39 |
+| Проверено товаров на аномалии | 7 445 |
+| Сигналы аномалий | 5 136 |
 
-Последний полный запуск повторно использовал ранее скачанный архив отзывов; это не время загрузки всего массива с нуля. SHA-256 вычисляется локально и не сверяется с опубликованным эталоном автора. 
+Для классификации выбрана модель TF-IDF (слова + биграммы) с логистической регрессией. Обучение ограничено 50 000 строками, тестовый период позднее обучающего и валидационного; после исключения повторяющихся текстов тест содержит 49 496 отзывов. Macro-F1 = 0,9077, PR-AUC для низких оценок = 0,9001. Это метрики тестовой выборки, не всех 23,7 млн отзывов.
 
-## 5. Инструкция для участников команды
+### Производительность
 
-### 5.1. Клонирование и настройка
+Замеры на одной машине, по два повтора для каждого режима Spark, 23 668 866 строк. Время запуска JVM учитывается отдельно.
 
-Установите [Git](https://git-scm.com/downloads), [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) с WSL 2 и Linux containers. Для запуска веб-интерфейса установите Python 3.11.
+| Режим | Медиана, с | Ускорение относительно local[1] |
+|---|---:|---:|
+| local[1] | 1598,04 | 1,000 |
+| local[2] | 658,44 | 2,427 |
+| local[4] | 338,99 | 4,714 |
 
-В Git Bash или PowerShell:
+Это измерение локального параллелизма на фиксированном наборе данных, а не горизонтального масштабирования кластера. Наблюдаемое ускорение выше числа потоков может быть связано с кэшированием, дисковым вводом-выводом и изменением нагрузки системы; двух повторов недостаточно для надежного вывода о сверхлинейном масштабировании.
+
+## 5. Установка и выбор сценария запуска
+
+Для Windows: [Git](https://git-scm.com/downloads), [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) с WSL 2 и Linux containers. Для веб-интерфейса на хосте нужен Python 3.11. Spark, Java и остальные зависимости уже описаны в Dockerfile.
+
+Откройте PowerShell или Git Bash:
 
 ```bash
 git clone https://github.com/Ermioni1705/Big-Data-analysis-of-Amazon-Beauty-and-Personal-Care-reviews.git
@@ -108,172 +134,185 @@ docker compose build app
 docker compose run --rm app doctor
 ```
 
-Docker Desktop должен быть запущен. Диагностика проверяет Java и Spark. Для разработки рекомендуется начинать с пилота. Для полного прогона ориентир — 16 ГБ RAM и 40–60 ГБ свободного диска; это запас, а не измеренный минимум. Текущие лимиты контейнеров: app — 5 ГиБ, Elasticsearch и Kibana — по 2 ГиБ.
+Ожидаемый результат диагностики: `SPARK_OK: 10`. Если проект уже имеется, повторно клонировать его не нужно.
 
-### 5.2. Получение данных
+| Сценарий | Когда использовать | Загрузка Amazon |
+|---|---|---|
+| Demo (раздел 6) | Проверка работоспособности всей цепочки на другом ПК | Не нужна |
+| Full, готовые витрины (раздел 7) | Показ фактических результатов полного запуска | Не нужна |
+| Pilot / Full, исходные данные (раздел 8) | Проверка загрузки и повторный расчет | Нужна только при отсутствии локальных данных |
 
-На начальном этапе достаточно 20 000 отзывов:
+При первом запуске Docker может скачать образы и зависимости, даже если датасет не скачивается. Для полного расчета рекомендуется 16 ГБ оперативной памяти на компьютере и 40–60 ГБ свободного диска (ориентир, не гарантированный минимум). Лимит app - 6 ГиБ, Spark driver - 4 ГиБ, Elasticsearch и Kibana - по 2 ГиБ. При ограниченных ресурсах запускайте Spark отдельно от Elasticsearch и Kibana.
+
+## 6. Проверка на новом устройстве без загрузки Amazon: Demo
+
+Все команды выполняются из корня проекта. Demo создает собственные синтетические данные с дублями, неправильными записями и заложенной аномалией; не изменяет full и pilot.
 
 ```bash
-docker compose run --rm app --mode pilot download --limit 20000
+docker compose stop kibana elasticsearch
+docker compose run --rm app --mode demo demo
+docker compose run --rm app --mode demo benchmark --repeats 1
+docker compose run --rm app --mode demo publish --dry-run
+docker compose up -d elasticsearch kibana
+docker compose run --rm app --mode demo publish
+docker compose run --rm app --mode demo dashboard --import-now
+docker compose run --rm app --mode demo report
 ```
 
-Полный массив скачивайте только при необходимости:
+Переходите к следующей команде после успешного завершения предыдущей. Один повтор benchmark нужен только для быстрой проверки функции замеров.
 
-```bash
-docker compose run --rm app --mode full download
-```
+Откройте:
 
-Проверка результата в PowerShell:
+- [Kibana](http://127.0.0.1:5601), раздел Dashboards, дашборд Amazon Beauty & Personal Care для demo.
+- [Elasticsearch](http://127.0.0.1:9200) для проверки доступности.
+- `results/demo/report/report.html` в браузере, отчет открывается автономно.
 
-```powershell
-Get-Content .\data\pilot\data_manifest.json -Encoding UTF8
-Get-Content .\results\pilot\experiments.jsonl -Tail 1 -Encoding UTF8
-```
-
-Для full замените pilot на full. Ожидаемый статус последней операции download — ok.
-
-### 5.3. Веб-интерфейс
+Для веб-интерфейса в отдельном терминале:
 
 ```bash
 python web_ui.py
 ```
 
-Откройте http://127.0.0.1:8765 или запустите start_web.bat. Для просмотра интерфейса Docker не требуется; для выполнения операций он необходим. Выберите pilot или full, операцию «Сбор данных» и запустите ее. 
+Откройте [управление](http://127.0.0.1:8765/) и [аналитику demo](http://127.0.0.1:8765/analytics?mode=demo). Выберите Demo. Команда demo генерирует данные, выполняет prepare и analyze; остальные операции запускаются отдельно.
 
-## 6. Контракт между модулями
+### Что должно получиться
 
-Общая функция `paths(mode)` из `src/common.py` возвращает каталоги `data/<mode>` и `results/<mode>`. Режимы pilot, full и demo не смешиваются.
+| Проверка | Ожидаемый результат |
+|---|---|
+| doctor | SPARK_OK: 10 |
+| demo | prepare ok, analyze_task1 ... analyze_task5 ok |
+| benchmark | Три режима local[1], local[2], local[4] |
+| publish --dry-run | Проверка схем и количества строк, без записи в Elasticsearch |
+| publish | Проверено число документов, алиасы переключены, publish_manifest.json создан |
+| dashboard --import-now | Успешный импорт объектов, графики открываются из Dashboards |
+| report | report.html с графиками и сводными показателями |
 
-### Вход модуля обработки
+Demo не проверяет сетевую загрузку реальных данных. Команда verify предназначена только для pilot и full: в синтетическом наборе ошибки намеренно предусмотрены для проверки очистки.
 
-```text
-data/
-├── pilot/
-│   ├── data_manifest.json
-│   └── raw/
-│       ├── reviews.jsonl
-│       └── meta.jsonl
-└── full/
-    ├── data_manifest.json
-    └── raw/
-        ├── reviews.jsonl.gz
-        ├── meta.jsonl.gz
-        ├── reviews/part-*.jsonl
-        └── meta/part-*.jsonl
+## 7. Демонстрация готовых результатов Full без скачивания исходного массива
+
+На компьютере, где уже выполнен полный расчет, **не запускайте download, prepare, analyze или benchmark повторно только ради переноса результатов**. Для визуализации достаточно перенести 17 готовых витрин и сводки. Elasticsearch и Kibana восстановят представление из них; перенос Docker-тома не требуется.
+
+### Подготовка переносимого ZIP на исходном компьютере (PowerShell)
+
+Перед упаковкой дождитесь завершения всех операций. Сначала проверьте актуальные витрины:
+
+```powershell
+docker compose run --rm app --mode full publish --dry-run
+docker compose run --rm app --mode full report
 ```
 
-Основные поля отзывов: `rating`, `title`, `text`, `asin`, `parent_asin`, `timestamp`, `user_id`, `verified_purchase`, `helpful_vote`. Метаданные связываются по `parent_asin`. Отзывы без найденных карточек должны сохраняться с неизвестной категорией.
+Затем из корня проекта создайте отдельный архив только с нужными результатами:
 
-### Задачи участника модуля 2
+```powershell
+$stage = Join-Path (Split-Path (Get-Location).Path -Parent) 'beauty-full-transfer'
+$dest = Join-Path $stage 'results/full'
+New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
-Реализовать следующие интерфейсы, которые уже вызывает main.py:
-
-```python
-# src/prepare.py
-def run(spark, mode): ...
-
-# src/analyze.py
-def run(spark, mode, tasks, max_training_rows): ...
-
-# src/benchmark.py
-def run(mode, repeats): ...
-def worker(mode, master): ...
-
-# src/demo.py — синтетические данные для интеграционных тестов
-def run(): ...
+$marts = @(
+    'monthly_stats','user_activity','user_threshold_sensitivity',
+    'user_share_distribution','category_stats','category_sensitivity',
+    'aspect_stats','aspect_by_rating','aspect_by_category',
+    'anomalies','anomaly_series','classification_metrics','confusion',
+    'classification_errors_by_category','classification_top_terms',
+    'benchmark_runs','benchmark_summary'
+)
+foreach ($name in $marts) {
+    Copy-Item "results/full/$name" -Destination $dest -Recurse -Force -ErrorAction Stop
+}
+foreach ($name in @('quality.json','analysis_summary.json','verification.json','benchmark.json','report')) {
+    $source = Join-Path 'results/full' $name
+    Copy-Item $source -Destination $dest -Recurse -Force -ErrorAction Stop
+}
+Compress-Archive -Path (Join-Path $stage 'results') -DestinationPath (Join-Path $stage 'beauty-full-results.zip') -Force
 ```
 
-После подготовки сохранить Parquet в `data/<mode>/processed/`, статистику качества в `results/<mode>/quality.json` и вызвать `storage.snapshot(mode, quality)`. Текущая функция snapshot ожидает ключи output_rows и products.
+Используйте новый пустой каталог `beauty-full-transfer`, чтобы архив не включал остатки предыдущих экспериментов. Формат архива: `results/full/...`. В него не входят сырые отзывы, Parquet, ручные текстовые выборки, кэш проверки и история индексации. `verification.json` переносится как историческое свидетельство, а не как доказательство проверки файлов на новом ПК.
 
-Предлагаемые имена выходных витрин: monthly_stats, category_stats, aspect_stats, anomalies, classification_metrics, confusion. Хранить их в results/<mode>/ как каталоги JSON, используя common.export. Схемы полей и типы необходимо согласовать с участником модуля 3 до реализации.
+### Восстановление на новом компьютере
 
-Команды проверки после добавления модулей:
+Поместите `beauty-full-results.zip` рядом с папкой проекта. Из корня новой копии проекта в PowerShell:
+
+```powershell
+Expand-Archive -Path ../beauty-full-results.zip -DestinationPath .
+docker compose run --rm app --mode full publish --dry-run
+docker compose up -d elasticsearch kibana
+docker compose run --rm app --mode full publish
+docker compose run --rm app --mode full dashboard --import-now
+docker compose run --rm app --mode full report
+```
+
+Откройте `results/full/report/report.html`, [аналитику full](http://127.0.0.1:8765/analytics?mode=full) (после запуска web_ui.py) и дашборд full в Kibana. При необходимости установите диапазон дат 2000–2023. Повторный автоматический импорт использует `src/dashboards.py`; ручные изменения в Kibana могут быть перезаписаны.
+
+Если нужен только показ графиков без Docker, достаточно перенести уже созданный `report.html` и открыть его в браузере.
+
+**Ограничение:** без исходного хранилища нельзя заново проверить SHA-256 исходных архивов, распаковку или воспроизвести Spark-расчеты полного массива. Интерфейс управления может показать, что исходный манифест не подтвержден, если `data/full/` не перенесен. Это нормально для режима просмотра готовых результатов.
+
+Если нужна именно повторная проверка исходных данных без скачивания, перенесите с исходного ПК весь каталог `data/full` (включая `data_manifest.json`, `raw` и `processed`) вместе с `results/full` на внешний диск или по локальной сети. После этого можно выполнять verify и при необходимости prepare/analyze без нового скачивания Amazon. Учитывайте, что эти каталоги содержат исходные тексты и не предназначены для публичной публикации.
+
+## 8. Сбор и повторный расчет на реальных данных
+
+На пилоте используются первые записи, а не репрезентативная выборка. Для проверки реального механизма сбора при отсутствии локальных данных:
 
 ```bash
+docker compose stop kibana elasticsearch
+docker compose run --rm app --mode pilot download --limit 20000
+docker compose run --rm app --mode pilot verify --deep
 docker compose run --rm app --mode pilot prepare
 docker compose run --rm app --mode pilot analyze
-docker compose run --rm app --mode pilot benchmark
+docker compose run --rm app --mode pilot benchmark --repeats 1
 ```
 
-### Задачи участника модуля 3
+Публикация и отчет выполняются по разделу 6, с заменой demo на pilot.
 
-Можно начинать параллельно с модулем 2 на небольших синтетических витринах согласованной структуры.
-
-```python
-# src/publish.py
-def run(mode, dry_run): ...
-def dashboard(mode, import_now): ...
-
-# src/report.py
-def run(mode): ...
-```
-
-Необходимо реализовать Bulk API, проверку результатов индексирования и числа документов, переключение алиасов после успешной публикации, импорт дашбордов и HTML-отчет. Публиковать агрегаты, а не идентификаторы пользователей и исходные тексты.
-
-Запуск сервисов уже доступен:
+Полный расчет с нуля нужен только для воспроизведения эксперимента:
 
 ```bash
-docker compose up -d elasticsearch kibana
-docker compose ps
+docker compose stop kibana elasticsearch
+docker compose run --rm app --mode full download
+docker compose run --rm app --mode full verify --deep
+docker compose run --rm app --mode full prepare
+docker compose run --rm app --mode full analyze --tasks 1,2,3,4,5 --max-training-rows 50000
+docker compose run --rm app --mode full benchmark --repeats 2
 ```
 
-- Elasticsearch: http://localhost:9200
-- Kibana: http://localhost:5601
+Если архивы и фрагменты уже сохранены, пропустите download. Если готов Parquet, можно пропустить prepare. Для проверки отдельной аналитической задачи используется, например, `--tasks 5 --max-training-rows 50000`. Не перезапускайте все задачи без необходимости.
 
-После реализации модуля:
+Базовая проверка `verify` сверяет наличие, размеры и SHA-256 архивов (pilot: JSONL), а `verify --deep` дополнительно разбирает JSONL и сравнивает содержимое фрагментов с распакованным архивом. Глубокая проверка читает весь массив и может занимать часы; в сохраненном эксперименте она заняла 7641 с. SHA-256 вычислен локально и не является опубликованным эталоном автора датасета. Каждый новый запуск verify записывает новый отчет, поэтому перед повторной проверкой сохраните прежний, если он нужен для защиты.
 
-```bash
-docker compose run --rm app --mode pilot publish --dry-run
-docker compose run --rm app --mode pilot publish
-docker compose run --rm app --mode pilot dashboard --import-now
-docker compose run --rm app --mode pilot report
-```
+## 9. Подготовка дистрибутива для передачи
 
-В текущем UI аргумент --import-now автоматически не передается; его подключение относится к интеграции модуля визуализации.
-
-## 7. Производительность и масштабирование
-
-Предусмотрено сравнение Spark local[1] и local[4] (при необходимости также local[2]) на одинаковых данных и задачах с повторными замерами. Это оценка локального параллелизма, а не горизонтального масштабирования. Для горизонтального запуска потребуется отдельный кластер и доступное всем узлам хранилище; текущий Docker Compose такой инфраструктуры не содержит.
-
-## 8. Работа с GitHub
-
-Каждый участник работает в отдельной ветке. Перед созданием ветки обновите main:
+На исходном компьютере обновите main и проверьте статус репозитория. Все нужные изменения кода должны быть закоммичены.
 
 ```bash
 git switch main
 git pull --ff-only origin main
+git status --short
+git archive --format=zip --prefix=beauty_reviews/ --output=../beauty_reviews_source.zip HEAD
 ```
 
-Для модуля обработки:
+Архив исходников содержит только файлы из коммита, в том числе README и evidence. Перед отправкой проверьте на отдельной распаковке сценарий demo. Рекомендуемый комплект для преподавателя:
 
-```bash
-git switch -c feature/processing
-```
+- `beauty_reviews_source.zip` - исходный код и инструкция;
+- `beauty-full-results.zip` - реальные готовые витрины и сводки из раздела 7;
+- `report.html` - готовый автономный отчет полного запуска.
 
-Для модуля визуализации:
+При необходимости поместите все три файла в общий ZIP. Код можно получить и через GitHub → Code → Download ZIP. Не включайте исходные архивы Amazon, Parquet, `.git`, резервные копии, виртуальные окружения и служебные выборки с текстами. Для проверки установки без интернета дополнительно потребуется заранее подготовить Docker-образы и зависимости или уже установленное окружение.
 
-```bash
-git switch -c feature/visualization
-```
+## 10. Диагностика и ограничения
 
-Добавляйте только измененные файлы своего модуля. Перед коммитом проверяйте git status и git diff --cached --stat. Затем отправляйте свою ветку и создавайте Pull Request в main. Для прямой отправки веток нужны права Collaborator; без них используйте Fork.
+- Недостаточно RAM: остановите Elasticsearch и Kibana перед расчетом Spark (`docker compose stop kibana elasticsearch`).
+- Apache Spark предупреждает о NativeCodeLoader: само по себе это предупреждение не означает неуспешный расчет. Проверяйте статус команды.
+- Нет графиков: проверьте выбранный режим, `analysis_summary.json`, наличие part-файлов, dry-run публикации, импорт дашборда и диапазон дат.
+- Elasticsearch не содержит результатов сразу после запуска: выполните publish. Один NDJSON-файл дашборда не содержит самих данных.
+- Не удаляйте Docker-тома командой `docker compose down -v`, если хотите сохранить уже опубликованные результаты.
+- Звезды служат приближенной меткой настроения. Упоминание аспекта не означает негатив именно к нему. Сигналы аномалий требуют ручной проверки, точность детектора не измерялась. Интервалы Уилсона описательные, поскольку отзывы одного товара могут быть зависимы.
+- Для нативного запуска предусмотрен setup_native.ps1 (Python 3.11 и JDK 21); основной вариант - Docker.
 
-Не добавляйте data/, results/, виртуальные окружения, секреты, архивы датасета и временные файлы. Эти каталоги данных исключены через .gitignore. Изменения общих файлов main.py, common.py, settings.json и web_ui.py согласовывайте между участниками.
-
-## 9. Ограничения и диагностика
-
-- При недостатке памяти остановите Elasticsearch и Kibana на время Spark-обработки: `docker compose stop kibana elasticsearch`.
-- При поврежденном GZip удалите только поврежденный архив и повторите сбор.
-- При низком покрытии карточек в пилоте увеличьте pilot_meta_scan; пилот не используется для итоговых научных выводов.
-- Звездные оценки - слабая метка; упоминание свойства не доказывает причину недовольства. Аномалии требуют дополнительной проверки.
-- При временном разделении обучающей и тестовой выборок проверяйте наличие обоих классов и достаточного количества периодов.
-- Для нативного запуска предусмотрен setup_native.ps1 (Python 3.11 и JDK 21); основной рекомендуемый вариант — Docker.
-
-## 10. Источники
+## 11. Источники
 
 - [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/)
 - [Набор данных на Hugging Face](https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023)
 - [Публикация авторов датасета](https://arxiv.org/abs/2403.03952)
 - [Apache Spark 4.0.1](https://spark.apache.org/docs/4.0.1/)
-- [Elasticsearch и Kibana — документация](https://www.elastic.co/docs/)
+- [Elasticsearch и Kibana](https://www.elastic.co/docs/)
